@@ -51,8 +51,9 @@ const JOBS = {
     if (p?.limit) args.push(String(p.limit));
     return args;
   },
-  greeting: (p) => {
+  greeting: (p, id) => {
     const args = ['scripts/send-greeting.js', `--audience=${p?.audience || 'selected'}`];
+    if (p?.audience === 'typed') args.push(`--job=${id}`); // the addresses are read from the job, a long list does not fit here
     if (p?.mode === 'live') args.push('--live', '--yes');
     else if (p?.mode === 'test') {
       args.push('--test');
@@ -73,7 +74,7 @@ const JOBS = {
 };
 
 function runJob(id, type, params) {
-  const [script, ...args] = JOBS[type](params);
+  const [script, ...args] = JOBS[type](params, id);
   setStatus(id, 'running').catch(() => {});
 
   const child = spawn('node', [script, ...args], { cwd: BACKEND_ROOT, env: { ...process.env, NODE_NO_WARNINGS: '1' } });
@@ -112,7 +113,7 @@ const json = (res, obj, status = 200) => {
 const readBody = (req) =>
   new Promise((resolve) => {
     let b = '';
-    req.on('data', (c) => { b += c; if (b.length > 1e5) req.destroy(); });
+    req.on('data', (c) => { b += c; if (b.length > 1e6) req.destroy(); });
     req.on('end', () => resolve(b));
   });
 

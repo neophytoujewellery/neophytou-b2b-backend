@@ -9,13 +9,15 @@ import { getSetting } from '../src/lib/settings.js';
 //   (no flag)      dry-run: lists who would get it
 //   --test         one sample to --to=<address>, or to TEST_EMAILS
 //   --live --yes   real recipients; each address gets one email per occasion
-// Options: --audience=selected|partners|contacted   <number> = batch size
+// Options: --audience=selected|partners|contacted|all   <number> = batch size
+//          --audience=typed --job=<id>   only the addresses saved with that job
 
 // Keep in sync with frontend/lib/greeting.ts
 const AUDIENCES = {
   selected: `send_selected = true AND email_valid = 'valid'`,
   partners: `application_status = 'approved' AND email_valid IS DISTINCT FROM 'invalid'`,
   contacted: `emails_sent > 0 AND email_valid = 'valid'`,
+  all: `(email_valid = 'valid' OR (application_status = 'approved' AND email_valid IS DISTINCT FROM 'invalid'))`,
 };
 
 const args = process.argv.slice(2);
@@ -37,7 +39,12 @@ function buildEmail(body, unsub, senderName) {
 
 async function run() {
   const audience = opt('audience') || 'selected';
-  if (!AUDIENCES[audience]) throw new Error(`unknown audience: ${audience}`);
+  const { rows: job } = audience === 'typed'
+    ? await pool.query(`SELECT params->'emails' AS emails FROM jobs WHERE id = $1`, [Number(opt('job')) || 0])
+    : { rows: [] };
+  const typed = [...new Set((Array.isArray(job[0]?.emails) ? job[0].emails : []).map(String).map((s) => s.trim().toLowerCase()).filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)))];
+  if (audience === 'typed' && !typed.length) throw new Error('no email address given');
+  if (audience !== 'typed' && !AUDIENCES[audience]) throw new Error(`unknown audience: ${audience}`);
   if (mode === 'live' && !args.includes('--yes')) throw new Error('live mode needs --yes');
 
   const senderEmail = env.SENDER_EMAIL;
@@ -72,17 +79,21 @@ async function run() {
     greeting TEXT NOT NULL, email TEXT NOT NULL, sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (greeting, email))`);
 
+  const source = audience === 'typed'
+    ? `SELECT t.email, 'typed address' AS business_name, 0 AS fit_score, t.id FROM unnest($2::text[]) WITH ORDINALITY AS t(email, id)`
+    : `SELECT DISTINCT ON (lower(trim(email))) lower(trim(email)) AS email, business_name, fit_score, id
+       FROM leads WHERE ${AUDIENCES[audience]} AND email IS NOT NULL
+       ORDER BY lower(trim(email)), fit_score DESC NULLS LAST`;
+
   const { rows } = await pool.query(
     `SELECT * FROM (
-       SELECT DISTINCT ON (lower(trim(email))) lower(trim(email)) AS email, business_name, fit_score, id
-       FROM leads WHERE ${AUDIENCES[audience]} AND email IS NOT NULL
-       ORDER BY lower(trim(email)), fit_score DESC NULLS LAST) x
+       ${source}) x
      WHERE NOT EXISTS (SELECT 1 FROM leads l WHERE lower(trim(l.email)) = x.email
                        AND (l.do_not_contact = true OR l.unsubscribed = true OR l.bounced = true))
        AND NOT EXISTS (SELECT 1 FROM suppression s WHERE lower(s.email) = x.email)
        AND NOT EXISTS (SELECT 1 FROM greeting_log g WHERE g.greeting = $1 AND g.email = x.email)
      ORDER BY fit_score DESC NULLS LAST, id ${limit > 0 ? `LIMIT ${limit}` : ''}`,
-    [occasion]
+    audience === 'typed' ? [occasion, typed] : [occasion]
   );
 
   console.log(mode === 'live' ? `LIVE — ${occasion}\n` : `DRY-RUN — nothing is sent (${occasion})\n`);
