@@ -41,6 +41,17 @@ const JOBS = {
     if (p?.limit) args.push(String(p.limit));
     return args;
   },
+  greeting: (p) => {
+    const args = ['scripts/send-greeting.js', `--audience=${p?.audience || 'selected'}`];
+    if (p?.mode === 'live') args.push('--live', '--yes');
+    else if (p?.mode === 'test') {
+      args.push('--test');
+      if (p?.to) args.push(`--to=${p.to}`);
+    }
+    const limit = parseInt(p?.limit, 10);
+    args.push(String(limit > 0 ? limit : 30));
+    return args;
+  },
   send: (p) => {
     if (p?.mode === 'live') return ['scripts/send-selected.js', '--live', '--yes'];
     if (p?.mode === 'test') return ['scripts/send-selected.js', '--test'];
