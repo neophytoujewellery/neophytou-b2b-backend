@@ -12,12 +12,19 @@ async function run() {
   const limit = parseInt(process.argv.find((a) => /^\d+$/.test(a)) || '0', 10);
   const limitClause = limit > 0 ? `LIMIT ${limit}` : '';
 
+  // By default only write missing drafts, so edited text is never replaced. --redo rewrites the unapproved ones.
+  const which = process.argv.includes('--redo') ? `draft_status IS DISTINCT FROM 'approved'` : `draft_body IS NULL`;
+
   // Draft for selected + valid-email leads that aren't already approved (don't overwrite approvals).
   const { rows: leads } = await pool.query(
     `SELECT id, business_name, city, website, country FROM leads
      WHERE send_selected = true AND email_valid = 'valid'
-       AND (draft_status IS NULL OR draft_status <> 'approved')
-     ORDER BY fit_score DESC ${limitClause}`
+       AND ${which}
+       AND do_not_contact IS NOT TRUE
+       AND COALESCE(campaign_status, 'not_contacted') = 'not_contacted' AND COALESCE(emails_sent, 0) = 0
+       AND lower(trim(email)) NOT IN (SELECT email FROM suppression)
+       AND lower(trim(email)) NOT IN (SELECT lower(trim(email)) FROM leads WHERE emails_sent > 0 AND email IS NOT NULL)
+     ORDER BY fit_score DESC NULLS LAST, id ${limitClause}`
   );
 
   if (leads.length === 0) {
@@ -57,6 +64,7 @@ async function run() {
   console.log(`Failed    : ${failed}`);
   console.log(`Next: review & approve them in the dashboard, then send.`);
 
+  if (failed) process.exitCode = 1;
   await pool.end();
 }
 

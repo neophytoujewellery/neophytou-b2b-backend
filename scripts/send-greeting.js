@@ -60,10 +60,10 @@ async function run() {
   if (mode === 'test') {
     const list = (opt('to') || env.TEST_EMAILS || '').split(',').map((s) => s.trim()).filter(Boolean);
     if (!list.length) throw new Error('no test address given');
-    console.log('TEST — no shop will receive this.\n');
+    console.log('Copy for you. No shop receives this.\n');
     for (const to of list) {
-      await deliver(to, `[TEST] ${subject}`);
-      console.log(`Sent test to ${to}`);
+      await deliver(to, `[Copy] ${subject}`);
+      console.log(`Sent a copy to ${to}`);
     }
     return;
   }

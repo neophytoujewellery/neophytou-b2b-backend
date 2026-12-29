@@ -53,7 +53,8 @@ async function run() {
   }
 
   const limit = limitArg > 0 ? limitArg : mode === 'test' ? 5 : 0;
-  const limitClause = limit > 0 ? `LIMIT ${limit}` : '';
+  // A live limit counts emails actually sent, so skipped shops do not use it up.
+  const limitClause = limit > 0 && mode !== 'live' ? `LIMIT ${limit}` : '';
 
   const suppressedSet = await loadSuppressedSet();
 
@@ -62,7 +63,7 @@ async function run() {
             fit_category, fit_score, draft_subject, draft_body, draft_status
      FROM leads
      WHERE send_selected = true
-     ORDER BY fit_score DESC ${limitClause}`
+     ORDER BY fit_score DESC NULLS LAST, id ${limitClause}`
   );
 
   const banner = {
@@ -76,7 +77,13 @@ async function run() {
   let sent = 0;
   let skipped = 0;
 
+  let failed = 0;
+  // Two shops can share one address: never email the same address twice, in this run or a later one.
+  const { rows: mailed } = await pool.query(`SELECT DISTINCT lower(trim(email)) AS e FROM leads WHERE emails_sent > 0 AND email IS NOT NULL`);
+  const seen = new Set(mailed.map((r) => r.e));
+
   for (const lead of leads) {
+    if (mode === 'live' && limit > 0 && sent + failed >= limit) break;
     const { eligible, reason } = await checkEligible(lead, { suppressedSet });
     if (!eligible) {
       console.log(`   ⏭️  ${lead.business_name} — skipped (${reason})`);
@@ -89,6 +96,14 @@ async function run() {
       skipped++;
       continue;
     }
+
+    const address = lead.email.trim().toLowerCase();
+    if (mode === 'live' && seen.has(address)) {
+      console.log(`   ⏭️  ${lead.business_name} — skipped (this address was already emailed)`);
+      skipped++;
+      continue;
+    }
+    seen.add(address);
 
     const subject = lead.draft_subject || 'Wholesale partnership — Neophytou fine jewellery';
     const unsub = unsubUrl(lead.email);
@@ -122,13 +137,14 @@ async function run() {
       sent++;
     } catch (err) {
       console.log(`   ❌ ${lead.business_name}: ${err.message}`);
-      skipped++;
+      failed++;
     }
   }
 
   console.log(`\n──────── SEND SUMMARY (${mode}) ────────`);
   console.log(`Sent    : ${sent}`);
   console.log(`Skipped : ${skipped}`);
+  if (failed) { console.log(`Failed  : ${failed}`); process.exitCode = 1; }
   if (mode === 'test') console.log('Note: test sends do NOT mark leads as contacted.');
 
   await pool.end();

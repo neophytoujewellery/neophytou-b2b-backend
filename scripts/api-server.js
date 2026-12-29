@@ -24,6 +24,11 @@ if (!TOKEN) {
 // Maps a job type + params to the existing script + arguments. This reuses the
 // exact CLI scripts, so nothing is duplicated.
 const JOBS = {
+  find: (p) => {
+    const args = ['scripts/find-shops.js', String(p?.country || 'greece')];
+    if (p?.city && String(p.city).trim()) args.push(String(p.city).trim());
+    return args;
+  },
   discover: (p) => {
     const args = ['scripts/discover-country.js', String(p?.country || 'greece')];
     if (p?.city && String(p.city).trim()) args.push(String(p.city).trim());
@@ -33,7 +38,12 @@ const JOBS = {
   score: (p) => (p?.rescore ? ['scripts/run-score.js', '--rescore'] : ['scripts/run-score.js']),
   validate: (p) => (p?.hunter ? ['scripts/run-validate.js', '--hunter'] : ['scripts/run-validate.js']),
   sync: () => ['scripts/sync-sheet.js'],
-  draft: (p) => (p?.limit ? ['scripts/draft-selected.js', String(p.limit)] : ['scripts/draft-selected.js']),
+  draft: (p) => {
+    const args = ['scripts/draft-selected.js'];
+    if (p?.redo) args.push('--redo');
+    if (p?.limit) args.push(String(p.limit));
+    return args;
+  },
   followup: (p) => {
     const args = ['scripts/send-followup.js'];
     if (p?.mode === 'live') args.push('--live', '--yes');
@@ -53,7 +63,10 @@ const JOBS = {
     return args;
   },
   send: (p) => {
-    if (p?.mode === 'live') return ['scripts/send-selected.js', '--live', '--yes'];
+    if (p?.mode === 'live') {
+      const limit = parseInt(p?.limit, 10);
+      return ['scripts/send-selected.js', '--live', '--yes', ...(limit > 0 ? [String(limit)] : [])];
+    }
     if (p?.mode === 'test') return ['scripts/send-selected.js', '--test'];
     return ['scripts/send-selected.js']; // dry-run (default, safe)
   },
@@ -63,7 +76,7 @@ function runJob(id, type, params) {
   const [script, ...args] = JOBS[type](params);
   setStatus(id, 'running').catch(() => {});
 
-  const child = spawn('node', [script, ...args], { cwd: BACKEND_ROOT });
+  const child = spawn('node', [script, ...args], { cwd: BACKEND_ROOT, env: { ...process.env, NODE_NO_WARNINGS: '1' } });
 
   let buf = '';
   const flush = async () => {
@@ -221,6 +234,12 @@ const server = http.createServer(async (req, res) => {
     json(res, { error: err.message }, 500);
   }
 });
+
+// Work cut off by a restart would otherwise count as running forever and block everything after it.
+pool.query(
+  `UPDATE jobs SET status = 'failed', finished_at = now(), log = log || E'\n\nStopped because the server restarted. Please start it again.\n'
+   WHERE status IN ('queued', 'running')`
+).catch((err) => console.error('Could not close old jobs:', err.message));
 
 server.listen(PORT, () => {
   console.log(`\n⚙️  Neophytou control API on  http://localhost:${PORT}`);

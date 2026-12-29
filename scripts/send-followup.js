@@ -120,6 +120,7 @@ async function run() {
     } catch (err) {
       console.log(`   ❌ ${lead.business_name}: ${err.message}`);
       skipped++;
+      process.exitCode = 1;
     }
   }
 
